@@ -1,0 +1,18 @@
+# Raw nba.com data (pulled with pull_all.py; several GB, not redistributable)
+/20[0-9][0-9]-[0-9][0-9]/
+# Full model outputs from build_tables.py (some files exceed GitHub's 100 MB limit)
+/tables/
+# The app's published subset lives in app_data/ and IS committed
+
+# Old scratch work
+/Claude outputs/
+
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

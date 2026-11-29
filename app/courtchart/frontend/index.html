@@ -1,0 +1,233 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --ink:#0b0b0b; --ink2:#52514e; --muted:#898781; --surface:#fcfcfb; --line:#a9a79f; }
+  html, body { margin:0; padding:0; background:var(--surface); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  #wrap { position:relative; user-select:none; -webkit-user-select:none; }
+  svg { display:block; width:100%; height:auto; touch-action:none; cursor:crosshair; shape-rendering:geometricPrecision; }
+  .region { stroke:var(--surface); stroke-width:0.08; stroke-linejoin:round; }
+  .hit { fill:transparent; stroke:none; pointer-events:all; }
+  .outline { fill:none; stroke:var(--ink); stroke-width:0.14; stroke-linejoin:round; pointer-events:none; }
+  .court { fill:none; stroke:var(--line); stroke-width:0.09; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+  .label { font-size:0.78px; fill:var(--ink); text-anchor:middle; pointer-events:none; }
+  .label .main { font-weight:700; }
+  .label .sub { fill:var(--ink2); }
+  .label.faint .sub { fill:var(--muted); }
+  .lasso-live { fill:none; stroke:var(--ink); stroke-width:0.11; stroke-dasharray:0.35 0.25; stroke-linejoin:round;
+                stroke-linecap:round; pointer-events:none; }
+  .lasso-done { fill:none; stroke:var(--ink); stroke-width:0.12; stroke-dasharray:0.35 0.25; stroke-linejoin:round;
+                pointer-events:none; }
+  #tip { position:absolute; pointer-events:none; background:#fff; border:1px solid #c3c2b7; border-radius:6px;
+         padding:6px 9px; font-size:12.5px; color:var(--ink); line-height:1.5; box-shadow:0 2px 8px rgba(0,0,0,.08);
+         display:none; max-width:270px; z-index:5; white-space:nowrap; }
+  #tip b { font-weight:650; }
+  .chip { display:inline-block; padding:0 6px; border-radius:5px; font-weight:650; }
+  .pct { color:var(--muted); }
+  #below { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:6px 4px 0;
+           font-size:11.5px; color:var(--muted); }
+  #legend { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+  #legend .bar { width:170px; height:9px; border-radius:3px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <svg id="svg" viewBox="0 0 50.6 38" preserveAspectRatio="xMidYMid meet"></svg>
+  <div id="tip"></div>
+  <div id="below">
+    <span id="hint"></span>
+    <div id="legend"><span id="legL">colder</span><div class="bar" id="bar"></div><span><span id="legR">hotter</span> · <span id="legtext"></span> (scale <span id="lim"></span>)</span></div>
+  </div>
+</div>
+<script>
+// ---- Streamlit component protocol (no build step) -----------------------------------------------
+function send(type, data) { window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data || {}), "*"); }
+const setHeight = () => send("streamlit:setFrameHeight", {height: document.getElementById("wrap").getBoundingClientRect().height + 4});
+
+const NS = "http://www.w3.org/2000/svg";
+const svg = document.getElementById("svg"), tip = document.getElementById("tip");
+let A = null, sel = new Set(), lasso = null, lastMouse = null;
+
+const STOPS = [[0, [42,120,214]], [0.25, [134,182,239]], [0.5, [240,239,236]], [0.75, [238,143,142]], [1, [227,73,72]]];
+function heat(v) {
+  const t = (Math.max(-1, Math.min(1, v)) + 1) / 2;
+  for (let i = 1; i < STOPS.length; i++) if (t <= STOPS[i][0]) {
+    const [p0, c0] = STOPS[i-1], [p1, c1] = STOPS[i], f = (t - p0) / (p1 - p0);
+    return "rgb(" + c0.map((c, k) => Math.round(c + (c1[k] - c) * f)).join(",") + ")";
+  }
+  return "rgb(227,73,72)";
+}
+const sgn = (v, dg) => { const f = Math.pow(10, dg), r = Math.round(v * f) / f; return (r > 0 ? "+" : "") + (r === 0 ? (0).toFixed(dg) : r.toFixed(dg)); };
+const chip = (v, lim, dg) => `<span class="chip" style="background:${heat((A.sign || 1) * v / lim)};color:${Math.abs(v) / lim > .7 ? '#fff' : '#0b0b0b'}">${sgn(v, dg)}</span>`;
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const polyPath = (pl, close) => "M" + pl.map(p => p[0].toFixed(3) + "," + p[1].toFixed(3)).join("L") + (close ? "Z" : "");
+
+// ---- drawing ----------------------------------------------------------------------------------------
+function drawRegions(parent, opacityFn) {
+  A.regions.forEach((r, i) => {
+    if (!r.path) return;
+    const p = el("path", {d: r.path, class: "region", fill: r.fill, "fill-rule": "evenodd"}, parent);
+    const o = opacityFn(r); if (o < 1) p.setAttribute("opacity", o);
+  });
+}
+function draw() {
+  svg.innerHTML = "";
+  const defs = el("defs", {}, svg);
+  const any = sel.size > 0 || lasso;
+  drawRegions(el("g", {}, svg), r => !any ? 1 : (lasso ? 0.3 : (sel.has(r.id) ? 1 : 0.3)));
+  if (lasso) {                                     // the lassoed area at full color, clipped exactly to the lasso
+    const cp = el("clipPath", {id: "lc"}, defs); el("path", {d: polyPath(lasso, true)}, cp);
+    drawRegions(el("g", {"clip-path": "url(#lc)"}, svg), () => 1);
+  }
+  const gO = el("g", {}, svg);
+  A.regions.forEach(r => { if (r.path && sel.has(r.id)) el("path", {d: r.hit || r.path, class: "outline", "fill-rule": "evenodd"}, gO); });
+  const gC = el("g", {}, svg); A.court.forEach(d => el("path", {d: d, class: "court"}, gC));
+  const gL = el("g", {}, svg);
+  A.regions.forEach(r => {
+    if (!r.label) return;
+    const t = el("text", {x: r.label[0], y: r.label[1], class: "label" + (r.label_faint ? " faint" : "")}, gL);
+    if (r.label_main) { const a = el("tspan", {x: r.label[0], dy: "-0.1", class: "main"}, t); a.textContent = r.label_main; }
+    const b = el("tspan", {x: r.label[0], dy: r.label_main ? "0.95" : "0.3", class: "sub"}, t); b.textContent = r.label_sub;
+  });
+  if (lasso) el("path", {d: polyPath(lasso, true), class: "lasso-done"}, svg);
+  const gH = el("g", {id: "hits"}, svg);
+  A.regions.forEach((r, i) => { if (r.path) el("path", {d: r.hit || r.path, class: "hit", "data-i": i, "fill-rule": "evenodd"}, gH); });
+  el("g", {id: "live"}, svg);
+  document.getElementById("hint").textContent = any
+    ? "Click outside the selection (or press Esc) to clear · drag to draw a new lasso"
+    : `Hover anywhere for details · click ${A.mode === "hex" ? "hexes" : "zones"} to combine · drag to draw a lasso`;
+  setHeight();
+}
+
+// ---- stats for the current selection ----------------------------------------------------------------
+function inPoly(x, y, pl) {
+  let c = false;
+  for (let i = 0, j = pl.length - 1; i < pl.length; j = i++) {
+    const [xi, yi] = pl[i], [xj, yj] = pl[j];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi)) c = !c;
+  }
+  return c;
+}
+function selectionHtml() {
+  const S = A.shots, ids = A.regions.map(r => r.id);
+  let n = 0, m = 0, xm = 0, pts = 0, xp = 0;
+  for (let i = 0; i < S.x.length; i++) {
+    const inside = lasso ? inPoly(S.x[i], S.y[i], lasso) : sel.has(ids[S.r[i]]);
+    if (!inside) continue;
+    const p = S.e[i], v = S.v[i];
+    n++; m += S.m[i]; xm += p; pts += S.m[i] * v; xp += p * v;
+  }
+  const title = lasso ? "Lasso selection" : `Selection · ${sel.size} ${A.mode === "hex" ? (sel.size > 1 ? "hexes" : "hex") : (sel.size > 1 ? "zones" : "zone")}`;
+  if (!n) return `<b>${title}</b><br>No shots`;
+  const tot = S.x.length;
+  return `<b>${title}</b><br>${n.toLocaleString()} of ${A.owner || "his"} ${tot.toLocaleString()} shots (${(100 * n / tot).toFixed(0)}%)`
+       + `<br>${(100 * m / n).toFixed(1)}% FG · ${(100 * xm / n).toFixed(1)}% expected`
+       + `<br>${chip((pts - xp) / n, A.rate_lim, 2)} points per shot`
+       + `<br>${chip(pts - xp, A.tot_lim, 2)} total points`;
+}
+
+// ---- tooltip ----------------------------------------------------------------------------------------
+function svgPoint(evt) {
+  const pt = svg.createSVGPoint(); pt.x = evt.clientX; pt.y = evt.clientY;
+  const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return [p.x, p.y];
+}
+function regionAt(evt) {
+  const t = document.elementFromPoint(evt.clientX, evt.clientY);
+  return (t && t.dataset && t.dataset.i !== undefined) ? A.regions[+t.dataset.i] : null;
+}
+function inSelection(evt, r) {
+  if (lasso) return inPoly(...svgPoint(evt), lasso);
+  return !!(r && sel.has(r.id));
+}
+function showTip(evt, html) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const wrap = document.getElementById("wrap").getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = evt.clientX - wrap.left + 16, y = evt.clientY - wrap.top + 16;
+  if (x + tw > wrap.width - 4) x = evt.clientX - wrap.left - tw - 16;
+  if (y + th > wrap.height - 4) y = evt.clientY - wrap.top - th - 16;
+  tip.style.left = Math.max(2, x) + "px"; tip.style.top = Math.max(2, y) + "px";
+}
+function hover(evt) {
+  const r = regionAt(evt);
+  if (inSelection(evt, r)) return showTip(evt, selectionHtml());     // selection info follows the cursor
+  if (r) return showTip(evt, r.hover);
+  tip.style.display = "none";
+}
+
+// ---- interaction ---------------------------------------------------------------------------------------
+let drag = null;
+svg.addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  svg.setPointerCapture(e.pointerId);
+  drag = {start: [e.clientX, e.clientY], pts: [svgPoint(e)], moved: false, region: regionAt(e), inSel: null, live: null};
+  drag.inSel = inSelection(e, drag.region);
+});
+svg.addEventListener("pointermove", e => {
+  lastMouse = e;
+  if (!drag) { hover(e); return; }
+  if (!drag.moved && Math.hypot(e.clientX - drag.start[0], e.clientY - drag.start[1]) > 6) {
+    drag.moved = true; tip.style.display = "none";
+    drag.live = el("path", {class: "lasso-live"}, document.getElementById("live"));
+  }
+  if (drag.moved) {
+    const p = svgPoint(e), last = drag.pts[drag.pts.length - 1];
+    if (Math.hypot(p[0] - last[0], p[1] - last[1]) > 0.12) drag.pts.push(p);
+    drag.live.setAttribute("d", polyPath(drag.pts, false));      // stays open while drawing
+  }
+});
+svg.addEventListener("pointerup", e => {
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (d.moved) {                                                  // a new lasso replaces any selection
+    let pl = d.pts;
+    if (pl.length >= 3) {
+      const [x0, y0] = pl[0], [x1, y1] = pl[pl.length - 1];
+      if (Math.hypot(x1 - x0, y1 - y0) > 0.3) pl = pl.concat([[x0, y0]]);   // close only if it isn't already
+      sel.clear(); lasso = simplify(pl);
+    }
+    draw(); hover(e); return;
+  }
+  // click
+  if (lasso) { if (!d.inSel) { lasso = null; draw(); } hover(e); return; }   // outside the lasso clears
+  if (!d.region) { sel.clear(); draw(); hover(e); return; }               // empty space clears
+  if (sel.has(d.region.id)) sel.delete(d.region.id); else sel.add(d.region.id);
+  draw(); hover(e);
+});
+svg.addEventListener("pointerleave", () => { if (!drag) tip.style.display = "none"; });
+window.addEventListener("keydown", e => { if (e.key === "Escape") { sel.clear(); lasso = null; draw(); tip.style.display = "none"; } });
+
+function simplify(pl) {
+  const out = [pl[0]];
+  for (const p of pl.slice(1)) { const q = out[out.length - 1]; if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.2) out.push(p); }
+  out.push(pl[pl.length - 1]);
+  return out;
+}
+
+// ---- render loop -------------------------------------------------------------------------------------
+window.addEventListener("message", ev => {
+  if (!ev.data || ev.data.type !== "streamlit:render") return;
+  A = ev.data.args;
+  document.getElementById("bar").style.background =
+    "linear-gradient(90deg," + STOPS.map(s => `rgb(${s[1].join(",")}) ${s[0] * 100}%`).join(",") + ")";
+  document.getElementById("lim").textContent = "−" + (+A.lim).toFixed(A.digits) + " to +" + (+A.lim).toFixed(A.digits);
+  document.getElementById("legtext").textContent = A.legend;
+  const dfn = (A.sign || 1) < 0;
+  document.getElementById("legL").textContent = dfn ? "worse defense" : "colder";
+  document.getElementById("legR").textContent = dfn ? "better defense" : "hotter";
+  document.getElementById("lim").textContent = "−" + (+A.lim).toFixed(A.digits) + " to +" + (+A.lim).toFixed(A.digits);
+  document.getElementById("legtext").textContent = dfn ? "opponents' " + A.legend : A.legend;
+  draw();
+});
+window.addEventListener("resize", setHeight);
+send("streamlit:componentReady", {apiVersion: 1});
+</script>
+</body>
+</html>

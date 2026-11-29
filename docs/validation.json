@@ -1,0 +1,18 @@
+{
+  "train_shots": 2613859,
+  "test_shots": 109893,
+  "logloss_league_avg": 0.6919,
+  "logloss_zone_avg": 0.6572,
+  "logloss_xfg": 0.6327,
+  "logloss_xfg_plus_skill": 0.6308,
+  "player_makes_rmse_xfg_only": 12.4721,
+  "player_makes_rmse_with_skill": 9.5936,
+  "players_100plus_test_shots": 358,
+  "interval80_coverage": 0.7933,
+  "skill_sigmas": {
+    "career": 0.106829082549324,
+    "season": 0.10752976082222859,
+    "zone": 0.12272258678285984
+  },
+  "season_rho": 0.8438
+}
