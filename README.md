@@ -2,7 +2,7 @@
 
 Field goal percentage mixes two different things: **which shots a player takes**, and **how well he makes them**. A center who only dunks and a guard who lives on contested pull-ups can shoot the same percentage for completely different reasons. This project separates the two for every NBA player since 2013-14, using 2.7 million shots, and puts the results in an interactive app.
 
-**Live app:** LIVE-APP-URL
+**Live app:** https://nba-efficiency-dashboard.streamlit.app/
 
 ![Player page](docs/player.png)
 
